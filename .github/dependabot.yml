@@ -1,0 +1,24 @@
+# Weekly updates for the pinned actions and CI tools. Minor and patch
+# updates come as one pull request per ecosystem; a release must be a week
+# old first, so a bad or hijacked one has time to be pulled.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        update-types: [minor, patch]
+
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      pip:
+        update-types: [minor, patch]
