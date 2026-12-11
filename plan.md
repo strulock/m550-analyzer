@@ -204,43 +204,45 @@ items name functions or say when they were written.
 
 ### Keeping dependencies current (review 2026-12-10, checked 2026-12-11)
 
-- [ ] Add `.github/dependabot.yml`, weekly, for `github-actions`, `pip`
-      (`requirements-ci.txt`, `pyproject.toml`) and `npm` (`cloud/`, once it
-      pins `wrangler`, below), with minor and patch updates grouped per
-      ecosystem. Dependabot moves a SHA pin and its `# vX` comment together.
-      Every action pinned in `build.yml` (checkout, setup-python, setup-node,
-      upload- and download-artifact, action-gh-release) runs on the
-      deprecated Node 20 runtime, so the first batch moves them all to
-      Node 24 releases.
-- [ ] Turn on Dependabot security updates (off). Secret scanning and push
-      protection are already on.
+- [x] Add `.github/dependabot.yml`, weekly, for `github-actions` and `pip`
+      (`requirements-ci.txt`, `requirements-lint.txt`, `pyproject.toml`),
+      minor and patch updates grouped per ecosystem, and a 7-day cooldown so
+      a bad or hijacked release has time to be pulled. Dependabot moves a SHA
+      pin and its `# vX` comment together. The actions it would have started
+      with all targeted Node 20 (GitHub ran them on Node 24, with a warning
+      on every job); they're now pinned to Node 24 releases.
+- [ ] Add `npm` (`cloud/`) to `dependabot.yml` once `cloud/package.json` pins
+      `wrangler` (below).
+- [x] Turn on Dependabot security updates. Secret scanning and push
+      protection were already on.
 
 ### Gates on what reaches `main` and the releases
 
-- [ ] Ruleset on `main`: changes by pull request only, no force pushes or
+- [x] Ruleset `main`: changes by pull request only, no force pushes or
       deletion, and the checks `lint`, `cloud`, `firmware`, `test-linux (3.9)`,
       `test-linux (3.12)` and `build` (the names GitHub reports; the matrix
       job has no plain `test-linux` check) must pass on a branch that's up
-      to date with `main`. Not
-      `release`, which only runs for a tag. Admin bypass set to "pull
-      requests only", so even an admin's change goes through a pull request
-      and its checks, and the bypass only skips the wait. Free on a public
-      repo. A required check must not get a path filter: a check that never
-      runs blocks the merge.
-- [ ] Ruleset on `v*` tags: only an admin creates them, none moved or
-      deleted. A tag publishes a release, and the app's updater downloads it,
-      so a tag is a deployment to every installed copy.
-- [ ] Harden `build.yml`: `persist-credentials: false` on every checkout
-      (only `release` needs a token, and it gets its own), `timeout-minutes`
-      on every job, and a `concurrency` group per ref that cancels a
-      superseded branch run but never a tag or `main` run. Add `actionlint`
-      and `zizmor` to the `lint` job, so a new workflow can't bring back
-      unpinned actions, broad permissions or script injection.
-- [ ] Attest the release files (`actions/attest-build-provenance` in
+      to date with `main`. Not `release`, which only runs for a tag. Admin
+      bypass is "pull requests only", so even an admin's change goes through
+      a pull request and its checks. A required check must not get a path
+      filter: a check that never runs blocks the merge.
+- [x] Ruleset `release tags` on `v*`: only an admin creates them, none moved
+      or deleted. A tag publishes a release, and the app's updater downloads
+      it, so a tag is a deployment to every installed copy.
+- [x] Harden `build.yml`: `persist-credentials: false` on every checkout,
+      `timeout-minutes` on every job, and a `concurrency` group per ref that
+      cancels a superseded pull request run but never a tag or `main` run.
+      `actionlint` and `zizmor` run in the `lint` job. Their first run found
+      the tag name expanded straight into a script (now passed through `env`),
+      setup-node's cache left on (off: nothing to cache), and two `cmd` steps
+      zizmor can't read (now `pwsh`). The release is attached with the
+      runner's own `gh` instead of `softprops/action-gh-release`, so no
+      third-party action holds the write token.
+- [x] Attest the release files (`actions/attest-build-provenance` in
       `release`, with `id-token: write` and `attestations: write` there
       only), so `gh attestation verify` shows that an installer came from
-      this repo's workflow at that tag. It doesn't replace signing the installer
-      (above), which the updater can check offline.
+      this repo's workflow at that tag. It doesn't replace signing the
+      installer (above), which the updater can check offline.
 
 ### Deploying the cloud Worker from CI
 
