@@ -268,6 +268,45 @@ Run these in `cloud/`; nothing here is created until you run it.
    MCP client that can log in through Access. The tools then read the cloud
    copy, with or without the laptop.
 
+### Deploying from CI
+
+Once it's set up, a push to `main` that changes `cloud/` deploys it: the
+`deploy-cloud` job in `.github/workflows/build.yml`, after the `cloud` tests
+pass. It installs the `wrangler` pinned in `package-lock.json` and builds its
+configuration from secrets (`deploy-config.mjs`; keep it in step with
+`wrangler.example.jsonc`). It records the running version and the D1 Time
+Travel bookmark in the run's summary, deploys, and then checks:
+
+- a request with no login gets no data (Access's login redirect, or a 403);
+- the deploy check's token gets a 200 from `GET /api/status`, from the
+  version just deployed, with D1 and R2 answering.
+
+If either check fails it rolls back to the version recorded first. Restoring
+D1 to the bookmark is never automatic, because it throws away whatever was
+uploaded since: `npx wrangler d1 time-travel restore n63read --bookmark=<it>`.
+
+Setup, once:
+
+1. A Cloudflare API token (*My Profile > API Tokens > Create Custom Token*)
+   for this account only: *Workers Scripts: Edit*, *D1: Read* and *Account
+   Settings: Read*, plus *Zone: Workers Routes: Edit* on the Worker's zone.
+   Give it an expiry date.
+2. A service token for the deploy check (*Access > Service credentials >
+   Service tokens*), added to the application's *Service Auth* policy. The
+   Worker lets it ask `GET /api/status` and nothing else (`CI_CLIENTS`). It
+   is checked before the board's token, so it can never become the board's.
+3. A GitHub environment `production` (*Settings > Environments*), with
+   deployments limited to the `main` branch, holding these secrets.
+   Secrets, not variables, so GitHub masks them in the public logs:
+   `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `D1_DATABASE_ID`,
+   `WORKER_HOSTNAME` (the custom domain), `FIRMWARE_PUBLISHERS` (as in
+   `wrangler.jsonc`), `CI_CLIENTS` (the deploy check token's client ID,
+   ending `.access`), `CI_ACCESS_CLIENT_ID` and `CI_ACCESS_CLIENT_SECRET`.
+
+A schema change must stay readable by the version before it: add tables and
+columns, never rename or drop them in the same deploy, so a rollback still
+works.
+
 ## API
 
 All requests need an Access token (a login, or the service token headers
@@ -317,4 +356,4 @@ All requests need an Access token (a login, or the service token headers
 | `POST /api/health/exclude` | `{"drive", "excluded"}`: leave a drive out of the baselines (or let it back in) and score every drive again; a person's login only |
 | `POST /api/health/rebuild` | summarize stored drives again from their series, three a request, then score them all: `{"done", "next"}`; send `?after=<next>` until `next` is null; a person's login only |
 | `POST /mcp` | MCP (JSON-RPC 2.0, streamable HTTP with JSON replies) |
-| `GET /api/status` | who you're signed in as |
+| `GET /api/status` | who you're signed in as, the Worker `version` serving it, and whether `d1` (its tables made or brought up to date) and `r2` answer; a 503 if either doesn't. The only route the deploy check's token (`CI_CLIENTS`) may ask |

@@ -211,8 +211,6 @@ items name functions or say when they were written.
       pin and its `# vX` comment together. The actions it would have started
       with all targeted Node 20 (GitHub ran them on Node 24, with a warning
       on every job); they're now pinned to Node 24 releases.
-- [ ] Add `npm` (`cloud/`) to `dependabot.yml` once `cloud/package.json` pins
-      `wrangler` (below).
 - [x] Turn on Dependabot security updates. Secret scanning and push
       protection were already on.
 
@@ -246,56 +244,50 @@ items name functions or say when they were written.
 
 ### Deploying the cloud Worker from CI
 
-Today it's `npx wrangler deploy` from a PC: an unpinned `wrangler`, whatever
-the working copy holds, and no check afterwards.
+It was `npx wrangler deploy` from a PC: an unpinned `wrangler`, whatever the
+working copy held, and no check afterwards. Set-up steps are in
+`cloud/README.md` (*Deploying from CI*).
 
-- [ ] Pin `wrangler` as a devDependency in `cloud/package.json` with a
-      committed `package-lock.json`, and deploy with `npm ci`, so the tool
+- [x] Add `npm` (`cloud/`) to `dependabot.yml`.
+- [x] Pin `wrangler` as an exact devDependency in `cloud/package.json` with a
+      committed `package-lock.json`, installed with `npm ci`, so the tool
       that holds the deploy token is reviewed like any other dependency.
-- [ ] Build `wrangler.jsonc` in the job from `wrangler.example.jsonc` and
-      repository variables (D1 id, R2 bucket, route). The real file isn't
+- [x] Build the configuration in the job (`cloud/deploy-config.mjs`) from
+      secrets in the `production` environment: account, D1 id, hostname,
+      `FIRMWARE_PUBLISHERS`, `CI_CLIENTS`. Secrets, not variables, so GitHub
+      masks them in the public logs. The real `wrangler.jsonc` isn't
       committed, and its custom domain would put a personal name in this
       public repo.
-- [ ] Add a `deploy-cloud` job to `build.yml` (a separate workflow can't wait
-      on `cloud`): `needs: cloud`, and only on a push to `main` whose diff
-      against the push's `before` commit touches `cloud/`. A step decides
-      that, not a path filter, which works per workflow and not per job. It
-      gets its own `concurrency` group that never cancels a deploy in
-      progress. It runs in a GitHub `production` environment that only
-      `main` may use, so the deploy secrets aren't readable from branches or
-      pull requests. Its Cloudflare API token is limited to this account,
-      with Workers Scripts edit and D1 read, plus Workers Routes edit on
-      the one zone if `wrangler deploy` needs it to apply the route. Nothing
-      else: no R2, Access or DNS. Give the token an expiry and renew it on a
-      calendar reminder.
-- [ ] Before deploying, the job writes to its summary the current Worker
-      version (`wrangler deployments list`) and the D1 Time Travel bookmark
-      (`wrangler d1 time-travel info n63read`). The Worker changes its own
-      tables on startup (`CREATE TABLE` and `ALTER TABLE` in `worker.js`),
-      so a bad deploy can change data as well as code. The bookmark is the
-      point to restore to. Restoring it is done by hand, never by the job:
+- [x] `deploy-cloud` job in `build.yml`: `needs: cloud`, only on a push to
+      `main` whose diff against the push's `before` commit touches `cloud/`
+      (a step decides, not a path filter). Its own `concurrency` group never
+      cancels a deploy in progress. It runs in the `production` environment,
+      limited to `main`, so the secrets aren't readable from branches or
+      pull requests. Deploys on merge, without an approval (decided
+      2026-12-11).
+- [x] Before deploying, the job writes the running Worker version and the D1
+      Time Travel bookmark to the run's summary. The Worker changes its own
+      tables on startup (`ensureSchema`), so a bad deploy can change data as
+      well as code. Restoring the bookmark is done by hand, never by the job:
       it throws away whatever the board and app uploaded since.
-- [ ] After deploying, run two checks. First, a request with no Access token
-      must not get data: Access answers with a redirect to its login page,
-      and the Worker with a 403 if Access lets it through, so Access and the
-      Worker's own check still fail closed. Second, a request with a CI
-      service token must get a 200 from a status route that reports the
-      version just deployed and that D1 and R2 respond. If either check
-      fails, `wrangler rollback` to the version recorded before, and fail
-      the job. Rolling back code doesn't undo a table change, so a schema
-      change must stay readable by the previous version: add columns, never
-      rename or drop them in the same deploy.
-- [ ] The status route and the CI token: add a CI role beside `boardRole`
-      that may call the status route and nothing else. Today any service
-      token that isn't the board's gets the app's access (`handle` in
-      `worker.js`; only firmware publishing also needs the token named in
-      `FIRMWARE_PUBLISHERS`), so an unrestricted CI token would put the
-      drive logs, presets and board commands within reach of a CI secret.
-      Name the CI token's client id in a `CI_CLIENTS` variable and check it
-      before `boardRole`, so it can never be taken for the board: the first
-      service token to check in when no board is known becomes the board's.
-      A CI-role token asking for any other route gets a 403, and a test says
-      so.
+- [x] After deploying, two checks: a request with no login gets no 200, and
+      the deploy check's token gets a 200 from `GET /api/status` reporting
+      the version just deployed (`version_metadata` binding) with D1 and R2
+      answering. If either fails, `wrangler rollback` to the version recorded
+      before, and the job fails.
+- [x] `CI_CLIENTS`: the deploy check's token may ask `GET /api/status` and
+      nothing else, and is checked before `boardRole`, so it can never become
+      the board's (tests in `worker.test.mjs`).
+- [x] The logs are public, and `wrangler deployments status` includes the
+      deployer's email: the job keeps wrangler's output in files and prints
+      it with email addresses removed.
+- [ ] Set up the Cloudflare API token, the deploy check's service token and
+      the `production` environment's secrets (`cloud/README.md`). Until
+      then the job fails at its first wrangler step on any push that changes
+      `cloud/`; nothing is deployed.
+- [ ] Schema changes stay readable by the version before them: add tables
+      and columns, never rename or drop them in the same deploy, so a
+      rollback still works. A rule to keep, not a task to finish.
 
 ### Logger firmware delivery
 
