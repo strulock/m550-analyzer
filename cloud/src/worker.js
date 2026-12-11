@@ -1928,8 +1928,8 @@ const boardRoute = (method, path) => BOARD_ROUTES.some(([m, p]) => m === method 
 
 /** Service tokens that may publish firmware besides a person's login: the
  * app's, which publish_firmware.py uses (comma-separated client ids). */
-const publishers = (env) => (env.FIRMWARE_PUBLISHERS || "").split(",").map((s) => s.trim())
-  .filter(Boolean);
+const clientIds = (list) => (list || "").split(",").map((s) => s.trim()).filter(Boolean);
+const publishers = (env) => clientIds(env.FIRMWARE_PUBLISHERS);
 
 export async function handle(request, env, fetcher = fetch) {
   const url = new URL(request.url);
@@ -1946,6 +1946,14 @@ export async function handle(request, env, fetcher = fetch) {
           "www-authenticate": `Bearer error="invalid_token", resource_metadata="${meta}"` } });
     }
     return json({ error: "forbidden", reason: auth.reason }, 403);
+  }
+
+  // The deploy check's token (CI_CLIENTS) asks the status and nothing else,
+  // and is looked at before the board's: never taken for the board's, even
+  // when no board is known yet.
+  if (clientIds(env.CI_CLIENTS).includes(auth.who)) {
+    if (request.method === "GET" && url.pathname === "/api/status") return status(env, auth.who);
+    return json({ error: "not for the deploy check's token" }, 403);
   }
 
   // The board's token, or the new one it's trying, only on the board's
@@ -2321,10 +2329,32 @@ export async function handle(request, env, fetcher = fetch) {
     return new Response(null, { status: 405 });
   }
 
-  if (url.pathname === "/" || url.pathname === "/api/status") {
-    return json({ ok: true, server: SERVER, who: auth.who });
-  }
+  if (url.pathname === "/api/status") return status(env, auth.who);
+  if (url.pathname === "/") return json({ ok: true, server: SERVER, who: auth.who });
   return json({ error: "not found" }, 404);
+}
+
+/** Who's asking, the Worker version serving it, and whether D1 (its tables
+ * made or brought up to date) and R2 answer: a 503 if either doesn't. The
+ * deploy job's check after `wrangler deploy` asks this. */
+async function status(env, who) {
+  const out = { ok: true, server: SERVER, who,
+    version: env.CF_VERSION_METADATA?.id || null, d1: false, r2: false };
+  try {
+    await ensureSchema(env);
+    await env.DB.prepare("SELECT COUNT(*) AS n FROM drives").all();
+    out.d1 = true;
+  } catch (e) {
+    out.d1_error = String(e?.message || e);
+  }
+  try {
+    await env.FILES.list({ limit: 1 });
+    out.r2 = true;
+  } catch (e) {
+    out.r2_error = String(e?.message || e);
+  }
+  out.ok = out.d1 && out.r2;
+  return json(out, out.ok ? 200 : 503);
 }
 
 export default {

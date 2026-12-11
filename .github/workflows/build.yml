@@ -253,3 +253,143 @@ jobs:
         run: |
           gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --verify-tag --title "$TAG" --notes ""
           gh release upload "$TAG" dist/BMW-Analyzer-Setup.exe dist/BMW-Analyzer-portable.zip dist/SHA256SUMS.txt --clobber
+
+  # Deploys the cloud Worker when a push to main changes cloud/, after its
+  # tests pass. Only main may use the production environment, so its secrets
+  # can't be read from a branch or pull request. Records the version and the
+  # D1 restore point first; afterwards a request with no login must get no
+  # data and the deploy check's token must get a healthy status from the new
+  # version, or it rolls back. Restoring D1 stays a manual step: it would
+  # throw away whatever was uploaded since. The logs are public, so wrangler's
+  # output goes to files and is printed with email addresses removed.
+  deploy-cloud:
+    needs: cloud
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    concurrency:
+      group: deploy-cloud
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: cloud
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      WORKER_HOSTNAME: ${{ secrets.WORKER_HOSTNAME }}
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Did cloud/ change?
+        id: changed
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"        # new branch or rewritten history
+          elif git diff --quiet "$BEFORE" HEAD -- .; then
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.changed.outputs.deploy == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Install the pinned wrangler
+        if: steps.changed.outputs.deploy == 'true'
+        run: npm ci --no-fund --no-audit
+
+      - name: Configuration from the secrets
+        if: steps.changed.outputs.deploy == 'true'
+        env:
+          D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+          FIRMWARE_PUBLISHERS: ${{ secrets.FIRMWARE_PUBLISHERS }}
+          CI_CLIENTS: ${{ secrets.CI_CLIENTS }}
+        run: node deploy-config.mjs > ci.wrangler.json
+
+      - name: Record the version and the D1 restore point
+        id: before
+        if: steps.changed.outputs.deploy == 'true'
+        run: |
+          npx wrangler deployments status --config ci.wrangler.json --json > status.json 2> err.txt \
+            || { sed -E 's/[[:alnum:]._%+-]+@[[:alnum:].-]+/[email]/g' err.txt; exit 1; }
+          version=$(jq -r '.versions | max_by(.percentage) | .version_id' status.json)
+          npx wrangler d1 time-travel info n63read --config ci.wrangler.json --json > tt.json 2> err.txt \
+            || { sed -E 's/[[:alnum:]._%+-]+@[[:alnum:].-]+/[email]/g' err.txt; exit 1; }
+          bookmark=$(jq -r .bookmark tt.json)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Before this deploy"
+            echo "- Worker version: \`$version\` (\`npx wrangler rollback $version\`)"
+            echo "- D1 bookmark: \`$bookmark\` (\`npx wrangler d1 time-travel restore n63read --bookmark=$bookmark\`, by hand only)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Deploy
+        id: deploy
+        if: steps.changed.outputs.deploy == 'true'
+        env:
+          WRANGLER_OUTPUT_FILE_PATH: ${{ runner.temp }}/wrangler-out.ndjson
+        run: |
+          status=0
+          npx wrangler deploy --config ci.wrangler.json > out.txt 2>&1 || status=$?
+          sed -E 's/[[:alnum:]._%+-]+@[[:alnum:].-]+/[email]/g' out.txt
+          [ "$status" = 0 ] || exit "$status"
+          version=$(jq -r 'select(.type == "deploy") | .version_id // empty' \
+            "$WRANGLER_OUTPUT_FILE_PATH" 2>/dev/null | tail -n 1 || true)
+          # Or from the text, should the output file's shape change.
+          [ -n "$version" ] || version=$(sed -nE 's/.*Current Version ID: ([0-9a-f-]{36}).*/\1/p' out.txt | tail -n 1)
+          # Deployed but no id: the check can't tell versions apart, so fail
+          # and roll back rather than pass blind.
+          echo "version=${version:-unknown}" >> "$GITHUB_OUTPUT"
+          [ -n "$version" ] || { echo "::error::deployed, but no version id from wrangler"; exit 1; }
+          echo "- Deployed version: \`$version\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check the deployed Worker
+        if: steps.changed.outputs.deploy == 'true'
+        env:
+          CLIENT_ID: ${{ secrets.CI_ACCESS_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.CI_ACCESS_CLIENT_SECRET }}
+          VERSION: ${{ steps.deploy.outputs.version }}
+        run: |
+          url="https://$WORKER_HOSTNAME/api/status"
+          # No login: Access sends its login page (a redirect), or the Worker
+          # a 403. Never a 200.
+          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "$url")
+          if [ "$code" = 200 ]; then echo "::error::a request with no login got a 200"; exit 1; fi
+          echo "no login: HTTP $code"
+          # The deploy check's token: the new version, healthy. A new version
+          # can take a few seconds to reach every location.
+          for i in $(seq 1 12); do
+            code=$(curl -s -o body.json -w '%{http_code}' --max-time 20 \
+              -H "CF-Access-Client-Id: $CLIENT_ID" -H "CF-Access-Client-Secret: $CLIENT_SECRET" "$url")
+            got=$(jq -r '.version // empty' body.json 2>/dev/null || true)
+            if [ "$code" = 200 ] && [ "$got" = "$VERSION" ] && \
+               [ "$(jq -r '.ok and .d1 and .r2' body.json)" = true ]; then
+              echo "status: HTTP 200, version $got, D1 and R2 answer"; exit 0
+            fi
+            echo "try $i: HTTP $code, version ${got:-none}"
+            sleep 10
+          done
+          jq '{ok, version, d1, r2, d1_error, r2_error}' body.json 2>/dev/null || true
+          echo "::error::the deployed Worker didn't pass its check"
+          exit 1
+
+      - name: Roll back
+        if: failure() && steps.deploy.outputs.version != '' && steps.before.outputs.version != ''
+        env:
+          PREVIOUS: ${{ steps.before.outputs.version }}
+        run: |
+          npx wrangler rollback "$PREVIOUS" --config ci.wrangler.json --yes \
+            --message "deploy check failed for ${GITHUB_SHA::7}" > out.txt 2>&1 || status=$?
+          sed -E 's/[[:alnum:]._%+-]+@[[:alnum:].-]+/[email]/g' out.txt
+          echo "- **Rolled back** to \`$PREVIOUS\`" >> "$GITHUB_STEP_SUMMARY"
+          exit "${status:-0}"

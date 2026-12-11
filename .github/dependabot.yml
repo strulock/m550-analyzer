@@ -22,3 +22,14 @@ updates:
     groups:
       pip:
         update-types: [minor, patch]
+
+  # wrangler, which the deploy job runs with the Cloudflare token.
+  - package-ecosystem: npm
+    directory: /cloud
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      npm:
+        update-types: [minor, patch]

@@ -895,6 +895,40 @@ test("firmware: a person or a listed token publishes it, the board's never; nor 
   assert.equal((await (await call("GET", "/api/logger/firmware")).json()).version, "v4");
 });
 
+test("status: the version serving it, and whether D1 and R2 answer", async () => {
+  env.CF_VERSION_METADATA = { id: "ver-1234" };
+  let r = await call("GET", "/api/status");
+  assert.equal(r.status, 200);
+  let s = await r.json();
+  assert.deepEqual([s.ok, s.version, s.d1, s.r2, s.who], [true, "ver-1234", true, true,
+    "owner@example.com"]);
+  env.FILES = { list: async () => { throw new Error("bucket gone"); } };
+  r = await call("GET", "/api/status");
+  assert.equal(r.status, 503);
+  s = await r.json();
+  assert.deepEqual([s.ok, s.d1, s.r2, s.r2_error], [false, true, false, "bucket gone"]);
+});
+
+test("the deploy check's token: the status and nothing else, never the board's", async () => {
+  env.CI_CLIENTS = "ci000000000000000.access";
+  env.FIRMWARE_PUBLISHERS = "ci000000000000000.access";   // even if listed by mistake
+  const ci = await boardToken("ci000000000000000.access");
+  assert.equal((await call("GET", "/api/status", { auth: ci })).status, 200);
+  // No board known yet: its check-in still doesn't make it the board's.
+  let r = await call("POST", "/api/logger/heartbeat", { body: '{"boot":1}', auth: ci });
+  assert.equal(r.status, 403);
+  assert.match((await r.json()).error, /deploy check's token/);
+  assert.equal((await call("POST", "/api/logger/heartbeat", { body: '{"boot":1}' })).status, 200);
+  for (const [method, path, body] of [
+    ["GET", "/"], ["GET", "/api/files"], ["GET", "/api/logger"], ["GET", "/api/series"],
+    ["PUT", "/api/logger/presets", "{}"], ["POST", "/mcp", "{}"],
+    ["PUT", "/api/logger/firmware?version=v1", "x"], ["POST", "/api/logger/commands", "{}"]]) {
+    r = await call(method, path, { body, auth: ci });
+    assert.equal(r.status, 403, `${method} ${path}`);
+    assert.match((await r.json()).error, /deploy check's token/);
+  }
+});
+
 test("the board's token: only the board's routes, and only the board checks in", async () => {
   const board = await boardToken();
   const app = await boardToken("app00000000000000.access");

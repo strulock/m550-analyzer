@@ -19,11 +19,17 @@
   "d1_databases": [
     { "binding": "DB", "database_name": "n63read", "database_id": "<your D1 database id>" }
   ],
+  // The version serving a request, which GET /api/status reports.
+  "version_metadata": { "binding": "CF_VERSION_METADATA" },
   // The car's time zone: a drive log without a clock is dated in it, as the
   // logs' own clocks are (default America/Chicago). FIRMWARE_PUBLISHERS: the
   // service tokens (client IDs, comma-separated) that may publish the logger's
   // firmware besides your login: the app's, for publish_firmware.py.
+  // CI_CLIENTS: the deploy job's service token, which may only ask
+  // GET /api/status. The deploy job builds this file from its secrets
+  // (deploy-config.mjs); keep the two in step.
   "vars": { "TIME_ZONE": "America/Chicago",
-            "FIRMWARE_PUBLISHERS": "<app client ID>.access" },
+            "FIRMWARE_PUBLISHERS": "<app client ID>.access",
+            "CI_CLIENTS": "<deploy check client ID>.access" },
   "observability": { "enabled": true }
 }

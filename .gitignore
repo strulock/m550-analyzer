@@ -34,3 +34,4 @@ cloud/node_modules/
 cloud/.dev.vars
 firmware/**/.pio/
 firmware/test/host_test
+cloud/ci.wrangler.json
