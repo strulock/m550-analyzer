@@ -202,6 +202,130 @@ items name functions or say when they were written.
 > Authenticode), or a signing key kept off GitHub and its public half built
 > into the app.
 
+### Keeping dependencies current (review 2026-12-10, checked 2026-12-11)
+
+- [ ] Add `.github/dependabot.yml`, weekly, for `github-actions`, `pip`
+      (`requirements-ci.txt`, `pyproject.toml`) and `npm` (`cloud/`, once it
+      pins `wrangler`, below), with minor and patch updates grouped per
+      ecosystem. Dependabot moves a SHA pin and its `# vX` comment together.
+      Every action pinned in `build.yml` (checkout, setup-python, setup-node,
+      upload- and download-artifact, action-gh-release) runs on the
+      deprecated Node 20 runtime, so the first batch moves them all to
+      Node 24 releases.
+- [ ] Turn on Dependabot security updates (off). Secret scanning and push
+      protection are already on.
+
+### Gates on what reaches `main` and the releases
+
+- [ ] Ruleset on `main`: changes by pull request only, no force pushes or
+      deletion, and the checks `lint`, `cloud`, `firmware`, `test-linux` and
+      `build` must pass on a branch that's up to date with `main`. Not
+      `release`, which only runs for a tag. Admin bypass set to "pull
+      requests only", so even an admin's change goes through a pull request
+      and its checks, and the bypass only skips the wait. Free on a public
+      repo. A required check must not get a path filter: a check that never
+      runs blocks the merge.
+- [ ] Ruleset on `v*` tags: only an admin creates them, none moved or
+      deleted. A tag publishes a release, and the app's updater downloads it,
+      so a tag is a deployment to every installed copy.
+- [ ] Harden `build.yml`: `persist-credentials: false` on every checkout
+      (only `release` needs a token, and it gets its own), `timeout-minutes`
+      on every job, and a `concurrency` group per ref that cancels a
+      superseded branch run but never a tag or `main` run. Add `actionlint`
+      and `zizmor` to the `lint` job, so a new workflow can't bring back
+      unpinned actions, broad permissions or script injection.
+- [ ] Attest the release files (`actions/attest-build-provenance` in
+      `release`, with `id-token: write` and `attestations: write` there
+      only), so `gh attestation verify` shows that an installer came from
+      this repo's workflow at that tag. It doesn't replace signing the installer
+      (above), which the updater can check offline.
+
+### Deploying the cloud Worker from CI
+
+Today it's `npx wrangler deploy` from a PC: an unpinned `wrangler`, whatever
+the working copy holds, and no check afterwards.
+
+- [ ] Pin `wrangler` as a devDependency in `cloud/package.json` with a
+      committed `package-lock.json`, and deploy with `npm ci`, so the tool
+      that holds the deploy token is reviewed like any other dependency.
+- [ ] Build `wrangler.jsonc` in the job from `wrangler.example.jsonc` and
+      repository variables (D1 id, R2 bucket, route). The real file isn't
+      committed, and its custom domain would put a personal name in this
+      public repo.
+- [ ] Add a `deploy-cloud` job to `build.yml` (a separate workflow can't wait
+      on `cloud`): `needs: cloud`, and only on a push to `main` whose diff
+      against the push's `before` commit touches `cloud/`. A step decides
+      that, not a path filter, which works per workflow and not per job. It
+      gets its own `concurrency` group that never cancels a deploy in
+      progress. It runs in a GitHub `production` environment that only
+      `main` may use, so the deploy secrets aren't readable from branches or
+      pull requests. Its Cloudflare API token is limited to this account,
+      with Workers Scripts edit and D1 read, plus Workers Routes edit on
+      the one zone if `wrangler deploy` needs it to apply the route. Nothing
+      else: no R2, Access or DNS. Give the token an expiry and renew it on a
+      calendar reminder.
+- [ ] Before deploying, the job writes to its summary the current Worker
+      version (`wrangler deployments list`) and the D1 Time Travel bookmark
+      (`wrangler d1 time-travel info n63read`). The Worker changes its own
+      tables on startup (`CREATE TABLE` and `ALTER TABLE` in `worker.js`),
+      so a bad deploy can change data as well as code. The bookmark is the
+      point to restore to. Restoring it is done by hand, never by the job:
+      it throws away whatever the board and app uploaded since.
+- [ ] After deploying, run two checks. First, a request with no Access token
+      must not get data: Access answers with a redirect to its login page,
+      and the Worker with a 403 if Access lets it through, so Access and the
+      Worker's own check still fail closed. Second, a request with a CI
+      service token must get a 200 from a status route that reports the
+      version just deployed and that D1 and R2 respond. If either check
+      fails, `wrangler rollback` to the version recorded before, and fail
+      the job. Rolling back code doesn't undo a table change, so a schema
+      change must stay readable by the previous version: add columns, never
+      rename or drop them in the same deploy.
+- [ ] The status route and the CI token: add a CI role beside `boardRole`
+      that may call the status route and nothing else. Today any service
+      token that isn't the board's gets the app's access (`handle` in
+      `worker.js`; only firmware publishing also needs the token named in
+      `FIRMWARE_PUBLISHERS`), so an unrestricted CI token would put the
+      drive logs, presets and board commands within reach of a CI secret.
+      Name the CI token's client id in a `CI_CLIENTS` variable and check it
+      before `boardRole`, so it can never be taken for the board: the first
+      service token to check in when no board is known becomes the board's.
+      A CI-role token asking for any other route gets a 403, and a test says
+      so.
+
+### Logger firmware delivery
+
+The board installs whatever version `/api/logger/firmware` publishes that
+isn't its own. The SHA-256 in the manifest catches a damaged download, but
+not a build from the wrong source: anyone who can publish can put code on the
+car. The board's rollback (`verifyRollbackLater`) only catches a build that
+fails to start.
+
+- [ ] Build the board image in CI. The `firmware` job only runs the host
+      tests; the image is built with PlatformIO in WSL. Add a
+      `firmware-image` job on `main` with PlatformIO and the platform
+      pinned, that uploads the `.bin` and attests it
+      (`actions/attest-build-provenance`).
+- [ ] Publish only from that artifact: `publish_firmware.py` takes a run id,
+      downloads the `.bin`, checks it with `gh attestation verify`, signs it
+      and publishes it. CI never holds a publisher token or the signing key,
+      so taking over CI can't put code on the car.
+- [ ] Sign the image with an ed25519 key kept off GitHub, with a backup kept
+      offline too. Build the public half into the firmware, and have the
+      board refuse an unsigned image, or one whose signature doesn't check,
+      before writing it to flash. The signature covers the version as well
+      as the image, so a signed build can't be relabelled. This closes the
+      hole the SHA-256 leaves even if the Worker or a publisher token is
+      taken. It's the same key decision as signing the installer, above.
+      Losing the key means updating the board over USB, once, with a new
+      key built in.
+- [ ] A signed old build can still be published again, and the board installs
+      any version not its own. Accept that for now (going back is what the
+      next item is for), but log the version on the Board tab when it goes
+      down, so a downgrade is never silent.
+- [ ] Keep the previous firmware build in the cloud, not just the latest,
+      so going back is a publish rather than a rebuild.
+
 ## Phase 9 — Docs and naming
 
 - [x] Cut `PROJECT.md` down to a historical brief: what it set out to do,
