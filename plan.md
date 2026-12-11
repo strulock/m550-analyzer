@@ -218,8 +218,10 @@ items name functions or say when they were written.
 ### Gates on what reaches `main` and the releases
 
 - [ ] Ruleset on `main`: changes by pull request only, no force pushes or
-      deletion, and the checks `lint`, `cloud`, `firmware`, `test-linux` and
-      `build` must pass on a branch that's up to date with `main`. Not
+      deletion, and the checks `lint`, `cloud`, `firmware`, `test-linux (3.9)`,
+      `test-linux (3.12)` and `build` (the names GitHub reports; the matrix
+      job has no plain `test-linux` check) must pass on a branch that's up
+      to date with `main`. Not
       `release`, which only runs for a tag. Admin bypass set to "pull
       requests only", so even an admin's change goes through a pull request
       and its checks, and the bypass only skips the wait. Free on a public
